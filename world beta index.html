@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Terraria Clone – Beautiful Terrain</title>
+<style>
+body {
+margin: 0;
+background: #05060a;
+display: flex;
+justify-content: center;
+align-items: center;
+height: 100vh;
+overflow: hidden;
+font-family: sans-serif;
+color: #fff;
+}
+canvas {
+border: 2px solid #000;
+background: #1a1b24;
+image-rendering: pixelated;
+}
+#info {
+position: absolute;
+top: 10px;
+left: 50%;
+transform: translateX(-50%);
+font-size: 14px;
+text-shadow: 1px 1px 0 #000;
+text-align: center;
+line-height: 1.4;
+}
+</style>
+</head>
+<body>
+<div id="info">
+A/D or ←/→ to move • Space/W/↑ to jump<br>
+Left click: break • Right click: place dirt
+</div>
+<canvas id="game" width="960" height="540"></canvas>
+
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+
+// World settings
+const TILE_SIZE = 24;
+const WORLD_WIDTH = 160;
+const WORLD_HEIGHT = 80;
+
+// Tile types
+const TILE_AIR = 0;
+const TILE_GRASS = 1;
+const TILE_DIRT = 2;
+const TILE_STONE = 3;
+const TILE_SAND = 4;
+const TILE_WATER = 5;
+const TILE_LEAF = 6;
+const TILE_WOOD = 7;
+
+// Physics
+const GRAVITY = 0.4;
+const MOVE_SPEED = 0.9;
+const JUMP_FORCE = -8;
+const FRICTION = 0.8;
+const MAX_FALL_SPEED = 12;
+
+// Player
+const player = {
+x: (WORLD_WIDTH * TILE_SIZE) / 2,
+y: 0,
+w: 18,
+h: 28,
+vx: 0,
+vy: 0,
+onGround: false
+};
+
+// Camera
+const camera = {
+x: 0,
+y: 0
+};
+
+// Input
+const keys = {};
+let mouse = { x: 0, y: 0, button: 0 };
+
+// World
+const world = [];
+
+// Simple pseudo-noise
+function noise(seed) {
+return Math.sin(seed * 12.9898) * 43758.5453 % 1;
+}
+
+function smoothNoise(x) {
+const i = Math.floor(x);
+const f = x - i;
+const n1 = noise(i);
+const n2 = noise(i + 1);
+return n1 * (1 - f) + n2 * f;
+}
+
+function terrainHeight(x) {
+const base = 30;
+const hills =
+smoothNoise(x * 0.08) * 10 +
+smoothNoise(x * 0.02) * 15;
+return Math.floor(base + hills);
+}
+
+function generateWorld() {
+for (let y = 0; y < WORLD_HEIGHT; y++) {
+world[y] = [];
+for (let x = 0; x < WORLD_WIDTH; x++) {
+world[y][x] = TILE_AIR;
+}
+}
+
+// Terrain layers
+for (let x = 0; x < WORLD_WIDTH; x++) {
+const h = terrainHeight(x);
+for (let y = h; y < WORLD_HEIGHT; y++) {
+const depth = y - h;
+if (y < h) {
+world[y][x] = TILE_AIR;
+} else if (depth === 0) {
+// surface: grass or sand near edges
+if (x < 20 || x > WORLD_WIDTH - 20) {
+world[y][x] = TILE_SAND;
+} else {
+world[y][x] = TILE_GRASS;
+}
+} else if (depth < 4) {
+world[y][x] = TILE_DIRT;
+} else {
+// stone with some caves
+const caveNoise =
+smoothNoise(x * 0.2 + y * 0.3) +
+smoothNoise(x * 0.5 - y * 0.4);
+if (caveNoise > 0.4) {
+world[y][x] = TILE_AIR;
+} else {
+world[y][x] = TILE_STONE;
+}
+}
+}
+}
+
+// Lakes
+for (let x = 10; x < WORLD_WIDTH - 10; x++) {
+const h = terrainHeight(x);
+if (Math.random() < 0.03) {
+const lakeDepth = 4 + Math.floor(Math.random() * 3);
+for (let y = h; y < h + lakeDepth; y++) {
+if (y < WORLD_HEIGHT) {
+world[y][x] = TILE_WATER;
+}
+}
+}
+}
+
+// Trees
+for (let x = 5; x < WORLD_WIDTH - 5; x++) {
+if (Math.random() < 0.08) {
+// find surface
+for (let y = 0; y < WORLD_HEIGHT; y++) {
+if (
+world[y][x] === TILE_GRASS ||
+world[y][x] === TILE_SAND
+) {
+const trunkHeight = 4 + Math.floor(Math.random() * 3);
+for (let ty = 1; ty <= trunkHeight; ty++) {
+if (y - ty >= 0) world[y - ty][x] = TILE_WOOD;
+}
+const topY = y - trunkHeight;
+for (let lx = -2; lx <= 2; lx++) {
+for (let ly = -2; ly <= 1; ly++) {
+const xx = x + lx;
+const yy = topY + ly;
+if (
+xx >= 0 &&
+xx < WORLD_WIDTH &&
+yy >= 0 &&
+yy < WORLD_HEIGHT
+) {
+if (Math.random() > 0.2) {
+world[yy][xx] = TILE_LEAF;
+}
+}
+}
+}
+break;
+}
+}
+}
+}
+
+// Place player on top of ground
+for (let y = 0; y < WORLD_HEIGHT; y++) {
+if (world[y][Math.floor(WORLD_WIDTH / 2)] !== TILE_AIR) {
+player.y = (y - 2) * TILE_SIZE;
+break;
+}
+}
+}
+
+function getTile(tx, ty) {
+if (tx < 0 || ty < 0 || tx >= WORLD_WIDTH || ty >= WORLD_HEIGHT)
+return TILE_STONE;
+return world[ty][tx];
+}
+
+function setTile(tx, ty, type) {
+if (tx < 0 || ty < 0 || tx >= WORLD_WIDTH || ty >= WORLD_HEIGHT) return;
+world[ty][tx] = type;
+}
+
+// Input handlers
+window.addEventListener("keydown", e => {
+keys[e.code] = true;
+});
+window.addEventListener("keyup", e => {
+keys[e.code] = false;
+});
+
+canvas.addEventListener("mousemove", e => {
+const rect = canvas.getBoundingClientRect();
+mouse.x = e.clientX - rect.left;
+mouse.y = e.clientY - rect.top;
+});
+
+canvas.addEventListener("mousedown", e => {
+mouse.button = e.button;
+handleMouseClick();
+});
+
+canvas.addEventListener("contextmenu", e => {
+e.preventDefault();
+});
+
+function handleMouseClick() {
+const worldX = camera.x + mouse.x;
+const worldY = camera.y + mouse.y;
+const tx = Math.floor(worldX / TILE_SIZE);
+const ty = Math.floor(worldY / TILE_SIZE);
+
+if (mouse.button === 0) {
+// Left click: break block
+if (getTile(tx, ty) !== TILE_AIR) {
+setTile(tx, ty, TILE_AIR);
+}
+} else if (mouse.button === 2) {
+// Right click: place dirt if air
+if (getTile(tx, ty) === TILE_AIR) {
+setTile(tx, ty, TILE_DIRT);
+}
+}
+}
+
+// Physics & collision
+function rectVsWorldCollision(px, py, pw, ph, vx, vy) {
+let newX = px + vx;
+let newY = py + vy;
+let onGround = false;
+
+// Horizontal
+if (vx !== 0) {
+const dir = Math.sign(vx);
+const aheadX = dir > 0 ? newX + pw : newX;
+const tileX = Math.floor(aheadX / TILE_SIZE);
+const topTileY = Math.floor(py / TILE_SIZE);
+const bottomTileY = Math.floor((py + ph - 1) / TILE_SIZE);
+
+for (let ty = topTileY; ty <= bottomTileY; ty++) {
+if (getTile(tileX, ty) !== TILE_AIR && getTile(tileX, ty) !== TILE_WATER && getTile(tileX, ty) !== TILE_LEAF) {
+newX =
+dir > 0
+? tileX * TILE_SIZE - pw - 0.01
+: (tileX + 1) * TILE_SIZE + 0.01;
+vx = 0;
+break;
+}
+}
+}
+
+// Vertical
+if (vy !== 0) {
+const dir = Math.sign(vy);
+const aheadY = dir > 0 ? newY + ph : newY;
+const tileY = Math.floor(aheadY / TILE_SIZE);
+const leftTileX = Math.floor(newX / TILE_SIZE);
+const rightTileX = Math.floor((newX + pw - 1) / TILE_SIZE);
+
+for (let tx = leftTileX; tx <= rightTileX; tx++) {
+if (getTile(tx, tileY) !== TILE_AIR && getTile(tx, tileY) !== TILE_WATER && getTile(tx, tileY) !== TILE_LEAF) {
+newY =
+dir > 0
+? tileY * TILE_SIZE - ph - 0.01
+: (tileY + 1) * TILE_SIZE + 0.01;
+if (dir > 0) onGround = true;
+vy = 0;
+break;
+}
+}
+}
+
+return { x: newX, y: newY, vx, vy, onGround };
+}
+
+function update() {
+// Horizontal input
+let move = 0;
+if (keys["KeyA"] || keys["ArrowLeft"]) move -= 1;
+if (keys["KeyD"] || keys["ArrowRight"]) move += 1;
+
+player.vx += move * MOVE_SPEED;
+player.vx *= FRICTION;
+
+// Jump
+if ((keys["Space"] || keys["KeyW"] || keys["ArrowUp"]) && player.onGround) {
+player.vy = JUMP_FORCE;
+player.onGround = false;
+}
+
+// Gravity
+player.vy += GRAVITY;
+if (player.vy > MAX_FALL_SPEED) player.vy = MAX_FALL_SPEED;
+
+const col = rectVsWorldCollision(
+player.x,
+player.y,
+player.w,
+player.h,
+player.vx,
+player.vy
+);
+
+player.x = col.x;
+player.y = col.y;
+player.vx = col.vx;
+player.vy = col.vy;
+player.onGround = col.onGround;
+
+// Camera follow
+camera.x = player.x + player.w / 2 - canvas.width / 2;
+camera.y = player.y + player.h / 2 - canvas.height / 2;
+
+// Clamp camera
+camera.x = Math.max(0, Math.min(camera.x, WORLD_WIDTH * TILE_SIZE - canvas.width));
+camera.y = Math.max(0, Math.min(camera.y, WORLD_HEIGHT * TILE_SIZE - canvas.height));
+}
+
+function drawTile(x, y, type) {
+if (type === TILE_AIR) return;
+
+switch (type) {
+case TILE_GRASS:
+ctx.fillStyle = "#4caf50";
+break;
+case TILE_DIRT:
+ctx.fillStyle = "#8d6e63";
+break;
+case TILE_STONE:
+ctx.fillStyle = "#616161";
+break;
+case TILE_SAND:
+ctx.fillStyle = "#d7c27a";
+break;
+case TILE_WATER:
+ctx.fillStyle = "rgba(64, 156, 255, 0.8)";
+break;
+case TILE_LEAF:
+ctx.fillStyle = "#66bb6a";
+break;
+case TILE_WOOD:
+ctx.fillStyle = "#8d6e63";
+break;
+}
+
+ctx.fillRect(
+x * TILE_SIZE - camera.x,
+y * TILE_SIZE - camera.y,
+TILE_SIZE,
+TILE_SIZE
+);
+
+if (type !== TILE_WATER && type !== TILE_LEAF) {
+ctx.strokeStyle = "rgba(0,0,0,0.2)";
+ctx.strokeRect(
+x * TILE_SIZE - camera.x,
+y * TILE_SIZE - camera.y,
+TILE_SIZE,
+TILE_SIZE
+);
+}
+}
+
+function drawBackground() {
+// Parallax sky gradient
+const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+grad.addColorStop(0, "#0b1020");
+grad.addColorStop(0.4, "#1b2340");
+grad.addColorStop(1, "#2b3b4f");
+ctx.fillStyle = grad;
+ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+// Distant mountains
+ctx.fillStyle = "#141a2a";
+const offset = camera.x * 0.3;
+for (let i = -1; i < 5; i++) {
+const baseX = i * 300 - (offset % 300);
+ctx.beginPath();
+ctx.moveTo(baseX, canvas.height);
+ctx.lineTo(baseX + 150, canvas.height - 120);
+ctx.lineTo(baseX + 300, canvas.height);
+ctx.closePath();
+ctx.fill();
+}
+
+// Closer hills
+ctx.fillStyle = "#1b2435";
+const offset2 = camera.x * 0.6;
+for (let i = -1; i < 6; i++) {
+const baseX = i * 200 - (offset2 % 200);
+ctx.beginPath();
+ctx.moveTo(baseX, canvas.height);
+ctx.quadraticCurveTo(
+baseX + 100,
+canvas.height - 80,
+baseX + 200,
+canvas.height
+);
+ctx.closePath();
+ctx.fill();
+}
+}
+
+function render() {
+drawBackground();
+
+// Draw tiles in view
+const startX = Math.floor(camera.x / TILE_SIZE);
+const endX = Math.ceil((camera.x + canvas.width) / TILE_SIZE);
+const startY = Math.floor(camera.y / TILE_SIZE);
+const endY = Math.ceil((camera.y + canvas.height) / TILE_SIZE);
+
+for (let y = startY; y < endY; y++) {
+for (let x = startX; x < endX; x++) {
+if (y < 0 || y >= WORLD_HEIGHT || x < 0 || x >= WORLD_WIDTH) continue;
+drawTile(x, y, getTile(x, y));
+}
+}
+
+// Player
+ctx.fillStyle = "#ffeb3b";
+ctx.fillRect(
+player.x - camera.x,
+player.y - camera.y,
+player.w,
+player.h
+);
+ctx.strokeStyle = "#000";
+ctx.strokeRect(
+player.x - camera.x,
+player.y - camera.y,
+player.w,
+player.h
+);
+}
+
+function loop() {
+update();
+render();
+requestAnimationFrame(loop);
+}
+
+generateWorld();
+loop();
+</script>
+</body>
+</html>
